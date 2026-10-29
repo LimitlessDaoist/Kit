@@ -417,6 +417,13 @@ def _get_cache_path() -> Path:
         return Path(os.environ.get("TEMP", "/tmp")) / "kit_scan_cache_v2.json"
 
 
+def clear_scan_cache() -> bool:
+    cp = _get_cache_path()
+    if cp.exists():
+        cp.unlink(missing_ok=True)
+        return True
+    return False
+
 def _load_scan_cache() -> Dict[str, Any]:
     cp = _get_cache_path()
     if cp.exists():
@@ -548,3 +555,4 @@ def scan_target(
                     print(f"    - {f}")
                 print(f"    SHA-256: {item['sha256']}\n")
     return summary
+

@@ -26,26 +26,57 @@ _MINER_SIG = b"eG1yaWd8bWluZXJnYXRlfGNyeXB0b25pZ2h0fHN0cmF0dW1cK3RjcHxldGhtaW5lc
 MINER_PATTERNS = re.compile(base64.b64decode(_MINER_SIG).decode("ascii"), re.I)
 
 _BINARY_SCAN_CACHE: Dict[str, Dict[str, Any]] = {}
+_PROC_CACHE: Dict[int, Any] = {}
+_IDLE_NAMES = {"system idle process", "idle"}
 
 
 def snapshot_processes_native() -> List[Dict[str, Any]]:
     procs: List[Dict[str, Any]] = []
     try:
         import psutil
-        for p in psutil.process_iter(["pid", "name", "exe", "cmdline", "cpu_percent", "memory_info"]):
+        need_prime = len(_PROC_CACHE) == 0
+        current_pids = set()
+
+        for p in psutil.process_iter(["pid", "name", "exe", "cmdline", "memory_info"]):
+            try:
+                pid = p.info["pid"]
+                name = (p.info.get("name") or "unknown").strip()
+                if pid == 0 or name.lower() in _IDLE_NAMES:
+                    continue
+                current_pids.add(pid)
+                if pid not in _PROC_CACHE:
+                    p.cpu_percent(None)
+                    _PROC_CACHE[pid] = p
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+
+        if need_prime and _PROC_CACHE:
+            time.sleep(0.12)
+
+        for pid in [k for k in _PROC_CACHE if k not in current_pids]:
+            _PROC_CACHE.pop(pid, None)
+
+        cpu_count = max(1, os.cpu_count() or 1)
+        for pid, p in list(_PROC_CACHE.items()):
             try:
                 info = p.info
+                raw_cpu = p.cpu_percent(None) or 0.0
+                norm_cpu = round(min(100.0, raw_cpu / cpu_count) if raw_cpu > 100.0 else raw_cpu, 1)
                 cmd = " ".join(info.get("cmdline") or [])
-                mem_mb = round((info.get("memory_info").rss / (1024 * 1024)), 1) if info.get("memory_info") else 0.0
-                procs.append({
-                    "pid": info["pid"],
+                mem_info = info.get("memory_info")
+                mem_mb = round((mem_info.rss / (1024 * 1024)), 1) if mem_info else 0.0
+                row: Dict[str, Any] = {
+                    "pid": pid,
                     "name": info.get("name") or "unknown",
                     "exe": info.get("exe") or "",
                     "cmd": cmd,
-                    "cpu_percent": info.get("cpu_percent") or 0.0,
+                    "cpu_percent": norm_cpu,
                     "mem_mb": mem_mb,
-                })
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                }
+                row["findings"] = assess_threat(row)
+                procs.append(row)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
+                _PROC_CACHE.pop(pid, None)
                 continue
         return procs
     except ImportError:
@@ -56,14 +87,15 @@ def snapshot_processes_native() -> List[Dict[str, Any]]:
             res = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True)
             for row in csv.reader(res.stdout.splitlines()):
                 if len(row) >= 5:
-                    procs.append({
-                        "pid": int(row[1]) if row[1].isdigit() else 0,
-                        "name": row[0],
-                        "exe": "",
-                        "cmd": "",
-                        "cpu_percent": 0.0,
-                        "mem_mb": 0.0,
-                    })
+                    name = row[0].strip()
+                    pid = int(row[1]) if row[1].isdigit() else 0
+                    if pid == 0 or name.lower() in _IDLE_NAMES:
+                        continue
+                    mem_str = row[4].upper().replace("K", "").replace(",", "").replace("\xa0", "").replace(" ", "").strip()
+                    mem_mb = round(float(mem_str) / 1024.0, 1) if mem_str.replace(".", "").isdigit() else 0.0
+                    item = {"pid": pid, "name": name, "exe": "", "cmd": "", "cpu_percent": 0.0, "mem_mb": mem_mb}
+                    item["findings"] = assess_threat(item)
+                    procs.append(item)
         except Exception:
             pass
 
@@ -80,17 +112,17 @@ def assess_threat(proc: Dict[str, Any], cpu_threshold: float = 15.0) -> List[str
 
     for pat in SUSPICIOUS_PATH_PATTERNS:
         if pat.search(exe) or pat.search(cmd):
-            reasons.append(f"Executing from unprivileged temporary/AppData directory: {exe_raw or cmd}")
+            reasons.append(f"UserTempDirectoryExecution ({exe_raw or cmd})")
             break
 
-    if name in SYSTEM_EXE_NAMES and exe and "windows\\system32" not in exe and "windows\\syswow64" not in exe:
-        reasons.append(f"Masquerading system process '{name}' running outside System32 ({exe_raw})")
+    if name in SYSTEM_EXE_NAMES and exe and "windows\\system32" not in exe and "windows\\syswow64" not in exe and "windows\\winsxs" not in exe:
+        reasons.append(f"MasqueradingSystemProcess ({name} outside System32)")
 
-    if MINER_PATTERNS.search(cmd) or MINER_PATTERNS.search(name):
-        reasons.append("Cryptocurrency mining pool/protocol indicators detected in process arguments")
+    if MINER_PATTERNS.search(cmd) or MINER_PATTERNS.search(name) or MINER_PATTERNS.search(exe):
+        reasons.append("CryptominerSignatureMatch")
 
     if cpu >= cpu_threshold and reasons:
-        reasons.append(f"Sustained background CPU load ({cpu}%) exceeding threshold ({cpu_threshold}%)")
+        reasons.append(f"HighBackgroundCPU ({cpu}%)")
 
     if (reasons or cpu >= cpu_threshold * 1.5) and exe_raw and os.path.isfile(exe_raw):
         if exe_raw not in _BINARY_SCAN_CACHE:
@@ -101,103 +133,122 @@ def assess_threat(proc: Dict[str, Any], cpu_threshold: float = 15.0) -> List[str
         scan_res = _BINARY_SCAN_CACHE.get(exe_raw) or {}
         if scan_res.get("status") in {"SUSPICIOUS", "MALICIOUS"}:
             for finding in scan_res.get("findings", [])[:2]:
-                reasons.append(f"Binary PE Scan [{scan_res['status']}]: {finding}")
+                reasons.append(f"PE[{scan_res['status']}]: {finding}")
 
     return reasons
 
 
-def run_game_watch(
-    interval_seconds: float = 2.0,
-    duration_seconds: Optional[int] = None,
+def run_watchdog(
+    interval: float = 2.0,
+    top_n: int = 5,
     cpu_threshold: float = 15.0,
+    duration_secs: Optional[int] = None,
+    log_csv: Optional[Path] = None,
+    on_sample: Optional[Callable[[Dict[str, Any]], None]] = None,
+    interval_seconds: Optional[float] = None,
+    duration_seconds: Optional[int] = None,
     output_csv: Optional[Path] = None,
     on_snapshot: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
+    eff_interval = interval_seconds if interval_seconds is not None else interval
+    eff_duration = duration_seconds if duration_seconds is not None else duration_secs
+    eff_csv = output_csv if output_csv is not None else log_csv
+    eff_cb = on_snapshot if on_snapshot is not None else on_sample
+
     DEFAULT_DL_DIR.mkdir(parents=True, exist_ok=True)
-    csv_file = output_csv or (DEFAULT_DL_DIR / f"gamewatch_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
+    session_ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_path = Path(eff_csv or (DEFAULT_DL_DIR / f"gamewatch_{session_ts}.csv")).resolve()
 
-    seen_anomalies: List[Dict[str, Any]] = []
-    high_cpu_history: Dict[int, Dict[str, Any]] = {}
+    print("Kit Game Watchdog & Stealth Miner Hunter (v2.0 Local PE + Behavioral Engine)")
+    print("=" * 74)
+    print(f"Sampling every {eff_interval}s | CPU Spike Threshold: {cpu_threshold}%")
+    print(f"Session CSV Log: {csv_path}")
+    print("Press Ctrl+C at any time to stop recording and generate the session audit report.\n")
+
+    history: Dict[int, Dict[str, Any]] = {}
+    active_high_cpu: Dict[int, Dict[str, Any]] = {}
+    evasive_alerts: List[Dict[str, Any]] = []
+    samples_count = 0
     start_time = time.time()
-    snapshots_taken = 0
 
-    with open(csv_file, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["Timestamp", "PID", "Name", "CPU%", "MemMB", "Executable", "ThreatFindings"])
-
-        print("Kit Game Watchdog & Stealth Miner Hunter (v2.0 Local PE + Behavioral Engine)")
-        print(f"Sampling every {interval_seconds}s | Flagging background CPU >= {cpu_threshold}%")
-        print(f"Session log: {csv_file}")
-        print("Press Ctrl+C at any time to finish your gaming session and view the audit summary.\n")
+    with open(csv_path, "w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["Timestamp", "PID", "Name", "CPU_Percent", "Memory_MB", "Executable", "Suspicious_Flags"])
 
         try:
+            snapshot_processes_native()
             while True:
-                snapshots_taken += 1
-                now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                time.sleep(eff_interval)
+                samples_count += 1
+                now_iso = datetime.datetime.now().strftime("%H:%M:%S")
                 procs = snapshot_processes_native()
-                current_pids = set()
+                sorted_procs = sorted(procs, key=lambda x: (x["cpu_percent"], x["mem_mb"]), reverse=True)
+                current_pids = {p["pid"] for p in procs}
 
-                for p in procs:
+                for p in sorted_procs[: max(top_n, 10)]:
                     pid = p["pid"]
-                    current_pids.add(pid)
-                    cpu = p.get("cpu_percent", 0.0)
+                    flags = assess_threat(p, cpu_threshold=cpu_threshold)
+                    exe = p["exe"] or p["cmd"]
+                    cpu = p["cpu_percent"]
 
                     if cpu >= cpu_threshold:
-                        high_cpu_history[pid] = {
+                        active_high_cpu[pid] = {
                             "name": p["name"],
-                            "exe": p.get("exe") or "",
-                            "peak_cpu": max(cpu, high_cpu_history.get(pid, {}).get("peak_cpu", 0.0)),
-                            "last_seen": now_str,
+                            "exe": exe,
+                            "peak_cpu": max(cpu, active_high_cpu.get(pid, {}).get("peak_cpu", 0.0)),
+                            "flags": flags,
                         }
 
-                    findings = assess_threat(p, cpu_threshold=cpu_threshold)
-                    if findings:
-                        p_copy = dict(p)
-                        p_copy["timestamp"] = now_str
-                        p_copy["findings"] = findings
-                        seen_anomalies.append(p_copy)
-                        writer.writerow([now_str, pid, p["name"], cpu, p["mem_mb"], p["exe"], " | ".join(findings)])
-                        print(f"[{now_str}] [SUSPICIOUS] PID {pid} ({p['name']}) CPU: {cpu}% | {findings[0]}")
+                    if flags:
+                        evasive_alerts.append({"time": now_iso, "pid": pid, "name": p["name"], "cpu": cpu, "exe": exe, "flags": flags})
+                        print(f"[{now_iso}] [SUSPICIOUS] PID {pid} ({p['name']}) CPU: {cpu}% | {', '.join(flags)}")
 
-                vanished_pids = [pid for pid in list(high_cpu_history.keys()) if pid not in current_pids]
-                for vpid in vanished_pids:
-                    info = high_cpu_history.pop(vpid)
-                    if info["exe"] and any(pat.search(info["exe"]) for pat in SUSPICIOUS_PATH_PATTERNS):
-                        evasion_msg = (
-                            f"Evasive termination: Process peaked at {info['peak_cpu']}% CPU and exited abruptly ({info['exe']})"
-                        )
-                        anomaly = {
-                            "timestamp": now_str,
-                            "pid": vpid,
-                            "name": info["name"],
-                            "exe": info["exe"],
-                            "cpu_percent": info["peak_cpu"],
-                            "mem_mb": 0.0,
-                            "findings": [evasion_msg],
-                        }
-                        seen_anomalies.append(anomaly)
-                        writer.writerow([now_str, vpid, info["name"], info["peak_cpu"], 0.0, info["exe"], evasion_msg])
-                        print(f"[{now_str}] [EVASIVE]    PID {vpid} ({info['name']}) Peak CPU: {info['peak_cpu']}% | {evasion_msg}")
+                    writer.writerow([now_iso, pid, p["name"], cpu, p["mem_mb"], exe, ";".join(flags) if flags else "none"])
 
-                if on_snapshot:
-                    on_snapshot({"timestamp": now_str, "anomalies": seen_anomalies})
+                    if pid not in history:
+                        history[pid] = {"name": p["name"], "exe": exe, "peak_cpu": cpu, "peak_mem": p["mem_mb"], "samples": 1, "flags": flags}
+                    else:
+                        history[pid]["peak_cpu"] = max(history[pid]["peak_cpu"], cpu)
+                        history[pid]["peak_mem"] = max(history[pid]["peak_mem"], p["mem_mb"])
+                        history[pid]["samples"] += 1
 
-                if duration_seconds and (time.time() - start_time) >= duration_seconds:
+                for vpid in [pid for pid in list(active_high_cpu.keys()) if pid not in current_pids]:
+                    info = active_high_cpu.pop(vpid)
+                    if info["flags"] or (info["exe"] and any(pat.search(info["exe"]) for pat in SUSPICIOUS_PATH_PATTERNS)):
+                        flags = info["flags"] + ["EvasiveProcessTermination"]
+                        evasive_alerts.append({"time": now_iso, "pid": vpid, "name": info["name"], "cpu": info["peak_cpu"], "exe": info["exe"], "flags": flags})
+                        print(f"[{now_iso}] [EVASIVE]    PID {vpid} ({info['name']}) Peak CPU: {info['peak_cpu']}% exited abruptly!")
+
+                csv_file.flush()
+                top_line = ", ".join(f"{p['name']} ({p['cpu_percent']}% CPU, {p['mem_mb']}MB)" for p in sorted_procs[:3]) or "idle"
+                print(f"[{now_iso}] Top: {top_line}")
+
+                if eff_cb:
+                    eff_cb({"time": now_iso, "top": sorted_procs[:top_n], "alerts": len(evasive_alerts)})
+                if eff_duration and (time.time() - start_time) >= eff_duration:
                     break
-
-                time.sleep(interval_seconds)
         except KeyboardInterrupt:
-            print("\nSession stopped by user.")
+            print("\nRecording stopped by user.")
 
-    elapsed = round(time.time() - start_time, 1)
-    print("\nGame Watchdog Session Summary")
-    print("=============================")
-    print(f"Elapsed: {elapsed}s | Snapshots: {snapshots_taken} | Anomalies Detected: {len(seen_anomalies)}")
-    print(f"Full CSV Log: {csv_file}\n")
+    elapsed_mins = round((time.time() - start_time) / 60.0, 2)
+    ranked = sorted(history.values(), key=lambda x: (x["peak_cpu"], x["peak_mem"]), reverse=True)
+
+    print("\n" + "=" * 64)
+    print(f"Session Audit Report ({samples_count} snapshots over {elapsed_mins} mins)")
+    print(f"Session CSV: {csv_path}")
+    print("=" * 64)
+    for item in ranked[:top_n]:
+        print(f"  • {item['name']:<22} Peak CPU: {item['peak_cpu']:>5.1f}% | Peak RAM: {item['peak_mem']:>6.1f} MB | {item['exe'][:55]}")
 
     return {
-        "elapsed_seconds": elapsed,
-        "snapshots": snapshots_taken,
-        "anomalies": seen_anomalies,
-        "csv_path": str(csv_file),
+        "csv_path": str(csv_path),
+        "samples": samples_count,
+        "snapshots": samples_count,
+        "elapsed_mins": elapsed_mins,
+        "top_consumers": ranked[:top_n],
+        "alerts": evasive_alerts,
+        "anomalies": evasive_alerts,
     }
+
+
+run_game_watch = run_watchdog
