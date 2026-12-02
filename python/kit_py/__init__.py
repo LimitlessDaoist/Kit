@@ -1,7 +1,6 @@
 """
-Kit Python Engine (`kit_py`)
-Provides rich media downloading (yt-dlp), FFmpeg processing, image conversion (Pillow),
-PDF manipulation (pypdf), and terminal/PNG QR code generation.
+Kit Workstation v3.0.0 — Hybrid Local Security, Audio DSP, Gamer & Developer Toolkit.
 """
 
-__version__ = "0.1.0"
+__version__ = "3.0.0"
+ENGINE_NAME = "Kit Workstation v3.0.0"

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse
@@ -6,47 +6,51 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from kit_py import __version__
 from kit_py.auto_bootstrap import DEFAULT_DL_DIR
 
-HELP_BANNER = """
-Kit (v2.0) — High-Speed Hybrid CLI & Local Security Workstation
-===============================================================
+HELP_BANNER = f"""
+Kit (v{__version__}) — Local Security, Audio Matrix Pro, Gamer & Dev Workstation
+========================================================================
 
-THREAT & SECURITY
-  kit scan <path> [--no-cache] [--json]   Local PE binary dissector, magic-byte & DFA malware scanner
-  kit watch [-i 2] [--threshold 15]       Game watchdog & anti-evasion stealth miner hunter
-  kit pass [len] [-p] [-w 5] [-c 3]       CSPRNG password & multi-word passphrase generator
-  kit encrypt <file> [-p PASS]            AES-256-GCM authenticated file encryption (.kitenc)
-  kit decrypt <file.kitenc> [-p PASS]     AES-256-GCM authenticated file decryption
-  kit shred <file> [-p 3]                 Multi-pass cryptographic file shredder
-  kit meta <file> [--strip] [--json]      Inspect or scrub EXIF, GPS & PDF metadata
-
-MEDIA & AUDIO
+AUDIO MATRIX PRO & MEDIA
+  kit mixer [-l 150] [-r 100] [-m 200]    Pop-up Audio Matrix Pro (Virtual Mic, Noise Gate, EQ, VU, Soundboard)
   kit dl <url> [-q 1080] [-x] [--clip]    Download video/audio streams (auto-merges via FFmpeg)
   kit audio <src> [-f mp3] [-b 320k] [-n] Extract audio from file/URL with EBU R128 normalization
   kit silence <file> [-t -38] [-d 0.35]   Strip dead-air silence from audio or video recordings
+  kit compress <video> [--size 9.5]       Discord 10MB smart video compressor (exact bitrate calc)
+  kit rec [-d 15] [--fps 30] [--gif]      Lightweight FFmpeg desktop & gameplay screen recorder
   kit media <in> -o <out> [--crf 23]      Convert/trim video or audio containers
   kit img <in> [-f webp] [-r 1920x1080]   Resize, convert & strip EXIF from images
 
-DOCUMENTS & OCR
+THREAT DEFENSE & PRIVACY
+  kit scan <path> [--no-cache] [--json]   Local PE binary dissector, magic-byte & DFA malware scanner
+  kit guard [dir] [--quarantine]          Live Downloads threat watchdog + Quarantine Vault
+  kit watch [-i 2] [--threshold 15]       Game watchdog & anti-evasion stealth miner hunter
+  kit net [--kill PID] [--block IP]       Live Network & RAT connection inspector (+ Firewall blocker)
+  kit startup [--json]                    Windows Registry & Startup persistence auditor
+  kit pass [len] [-p] [-w 5] [-c 3]       CSPRNG password & multi-word passphrase generator
+  kit encrypt / decrypt <file> [-p PASS]  AES-256-GCM authenticated file vault (.kitenc)
+  kit shred <file> [-p 3]                 Multi-pass cryptographic file shredder
+  kit meta <file> [--strip] [--json]      Inspect or scrub EXIF, GPS & PDF metadata
+
+GAMER, LAN & DEV UTILITIES
+  kit ui [-p 8420]                        Launch KIT // STUDIO v3.0 browser workstation
+  kit launcher                            Open Raycast-style floating quick-launcher pop-up
+  kit boost [--restore]                   1-Click Game Mode Booster (Ultimate Power + DNS + RAM trim)
+  kit ping <host> [-c 12] [-i 0.5]        Live latency, jitter & packet-loss sparkline monitor
+  kit ns [-s 15] [--json]                 Multi-threaded network speed benchmark
+  kit share [file_or_dir] [-p 8090]       Instant Phone <-> PC LAN File Drop with QR code
+  kit ports [--kill PORT] [--json]        List open local ports & kill stuck dev servers
   kit textract [file | --clip] [--copy]   Offline OCR text extraction from images, PDFs or clipboard
   kit pdf <merge|split|text> ...          Merge PDFs, split page ranges, or extract text
+  kit qr / hash / dedup / encode / json   Developer hashing, encoding, QR & JSON utilities
 
-NETWORK, WEB UI & DEV UTILITIES
-  kit ui [-p 8420]                        Launch KIT // STUDIO v2.0 browser workstation
-  kit ns [-s 15] [--json]                 Multi-threaded network speed, ping & jitter benchmark
-  kit qr <payload> [-o qr.png]            Generate terminal ASCII & PNG QR codes
-  kit hash <files...> [-a sha256]         Compute or verify file cryptographic digests
-  kit dedup [dir] [--min-size 1024]       Locate duplicate files by size and content hash
-  kit encode <mode> [input]               Base64, Hex, JWT decoder & UUIDv4 generator
-  kit json [file] [-m] [-q key.path]      Format, minify or query JSON data
-
-SYSTEM & HELP
+SYSTEM, UPDATES & HELP
   kit update [--check] [--no-deps]        Pull latest version from GitHub & upgrade packages
   kit help [command]                      Show this command reference or flags for a specific tool
-  kit clean                               Clear local scan cache and temporary session artifacts
-  kit doctor                              Verify Python, FFmpeg, Crypto, OCR & system dependencies
-  kit setup                               Install or upgrade optional toolkit dependencies
+  kit clean                               Clear local scan cache and temporary artifacts
+  kit doctor / setup                      Verify or install system dependencies
 """
 
 
@@ -59,37 +63,98 @@ def print_full_help(parser: argparse.ArgumentParser, topic: Optional[str] = None
             return 0
         return 0
     print(HELP_BANNER.strip())
-    print("\nTip: Run 'kit help <command>' (e.g. 'kit help scan' or 'kit help watch') for tool-specific flags.")
+    print("\nTip: Run 'kit help <command>' (e.g. 'kit help mixer', 'kit help net', 'kit help compress') for flags.")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kit",
-        description="Kit (v2.0): High-Speed CLI & Local Security Workstation",
+        description=f"Kit (v{__version__}): Local Security, Audio Matrix Pro, Gamer & Dev Workstation",
     )
+    parser.add_argument("-v", "--version", action="version", version=f"Kit v{__version__}")
     sub = parser.add_subparsers(dest="command", required=False)
 
-    p_upd = sub.add_parser("update", help="Update Kit to the latest version from GitHub and upgrade dependencies")
-    p_upd.add_argument("--check", action="store_true", help="Only check if new commits are available on GitHub")
-    p_upd.add_argument("--no-deps", action="store_true", help="Pull latest Git code without running pip package upgrades")
-
     p_help = sub.add_parser("help", help="Show command guide or detailed help for a specific tool")
-    p_help.add_argument("topic", nargs="?", help="Optional command name (e.g. scan, watch, dl, ui)")
+    p_help.add_argument("topic", nargs="?", help="Optional command name")
 
+    p_upd = sub.add_parser("update", help="Update Kit to the latest version from GitHub")
+    p_upd.add_argument("--check", action="store_true", help="Only check if new commits are available")
+    p_upd.add_argument("--no-deps", action="store_true", help="Pull latest Git code without pip upgrades")
+
+    # Audio Matrix Pro v3.0
+    p_mixer = sub.add_parser("mixer", help="Open Audio Matrix Pro v3.0 (Virtual Mic, Noise Gate, EQ, VU, Soundboard)")
+    p_mixer.add_argument("-l", "--left", type=float, help="Set Left Ear gain (0-300%%)")
+    p_mixer.add_argument("-r", "--right", type=float, help="Set Right Ear gain (0-300%%)")
+    p_mixer.add_argument("-m", "--mic", type=float, help="Set Mic Pre-Amp gain (0-600%%)")
+    p_mixer.add_argument("--mic-boost", type=float, help="Optional mic boost alias")
+    p_mixer.add_argument("-a", "--app", action="append", help="Per-app volume preset")
+    p_mixer.add_argument("--gui", action="store_true", help="Force GUI window even with CLI flags")
+
+    # Active Defense Suite (v3.0)
+    p_guard = sub.add_parser("guard", help="Live Downloads Threat Guard & Quarantine Vault")
+    p_guard.add_argument("dir", type=Path, nargs="?", help="Directory to watch (defaults to Downloads)")
+    p_guard.add_argument("-i", "--interval", type=float, default=2.0, help="Polling interval in seconds")
+    p_guard.add_argument("--quarantine", action="store_true", help="Automatically quarantine MALICIOUS files")
+    p_guard.add_argument("--list-vault", action="store_true", help="List currently quarantined files")
+    p_guard.add_argument("--restore", help="Restore a quarantined file by ID (e.g. Q-a1b2c3d4e5f6)")
+    p_guard.add_argument("-d", "--duration", type=int, help="Optional duration in seconds")
+
+    p_net = sub.add_parser("net", help="Live Process Network & RAT Connection Inspector")
+    p_net.add_argument("--kill", type=int, help="Terminate a process by PID")
+    p_net.add_argument("--block", help="Block an outbound IPv4 address in Windows Firewall")
+    p_net.add_argument("--suspicious", action="store_true", help="Show only flagged suspicious connections")
+    p_net.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_startup = sub.add_parser("startup", help="Windows Registry & Startup Persistence Auditor")
+    p_startup.add_argument("--json", action="store_true", help="Output JSON")
+
+    # Gamer & Media Power Tools (v3.0)
+    p_boost = sub.add_parser("boost", help="1-Click Game Mode Booster (Ultimate Power Plan + DNS + RAM trim)")
+    p_boost.add_argument("--restore", action="store_true", help="Restore previous Windows power plan")
+
+    p_comp = sub.add_parser("compress", help="Discord 10MB Smart Video Compressor")
+    p_comp.add_argument("input", type=Path, help="Input video file")
+    p_comp.add_argument("-s", "--size", type=float, default=9.5, help="Target size in MB (default: 9.5)")
+    p_comp.add_argument("-o", "--output", type=Path, help="Optional output path")
+
+    p_rec = sub.add_parser("rec", help="Lightweight FFmpeg Desktop Screen Recorder")
+    p_rec.add_argument("-d", "--duration", type=int, default=15, help="Recording length in seconds (default: 15)")
+    p_rec.add_argument("--fps", type=int, default=30, help="Frames per second (default: 30)")
+    p_rec.add_argument("--gif", action="store_true", help="Export as an optimized animated GIF")
+    p_rec.add_argument("-o", "--output", type=Path, help="Optional output file path")
+
+    p_ping = sub.add_parser("ping", help="Live Game Server Latency, Jitter & Packet-Loss Monitor")
+    p_ping.add_argument("host", nargs="?", default="1.1.1.1", help="Target host or IP (default: 1.1.1.1)")
+    p_ping.add_argument("-c", "--count", type=int, default=12, help="Number of probes (default: 12)")
+    p_ping.add_argument("-i", "--interval", type=float, default=0.5, help="Seconds between probes")
+    p_ping.add_argument("-p", "--port", type=int, default=443, help="TCP port to probe (default: 443)")
+
+    # Power-User & Dev Utilities (v3.0)
+    p_share = sub.add_parser("share", help="Instant Phone <-> PC LAN File Drop with QR code")
+    p_share.add_argument("path", type=Path, nargs="?", help="File or folder to share (defaults to D:\\kit\\downloads)")
+    p_share.add_argument("-p", "--port", type=int, default=8090, help="Local port (default: 8090)")
+
+    p_ports = sub.add_parser("ports", help="List open local ports & kill stuck dev servers")
+    p_ports.add_argument("--kill", type=int, help="Kill process listening on this port number")
+    p_ports.add_argument("--json", action="store_true", help="Output JSON")
+
+    sub.add_parser("launcher", help="Open Raycast-style floating quick-launcher pop-up")
+
+    # Core v1/v2 Tools
     p_scan = sub.add_parser("scan", help="Local PE binary dissector, magic-byte & DFA malware scanner")
     p_scan.add_argument("path", type=Path, help="File or directory path to scan")
-    p_scan.add_argument("--no-cache", action="store_true", help="Bypass incremental mtime/size cache and force full scan")
-    p_scan.add_argument("--vt", action="store_true", help="Optional VirusTotal SHA-256 lookup (requires API key)")
-    p_scan.add_argument("--vt-key", help="VirusTotal API key")
-    p_scan.add_argument("--json", action="store_true", help="Output structured JSON report")
+    p_scan.add_argument("--no-cache", action="store_true")
+    p_scan.add_argument("--vt", action="store_true")
+    p_scan.add_argument("--vt-key")
+    p_scan.add_argument("--json", action="store_true")
 
     p_watch = sub.add_parser("watch", help="Monitor background resource usage to catch stealth cryptominers")
-    p_watch.add_argument("-i", "--interval", type=float, default=2.0, help="Sampling interval in seconds (default: 2.0)")
-    p_watch.add_argument("-t", "--top", type=int, default=5, help="Number of top processes to track per sample")
-    p_watch.add_argument("--threshold", type=float, default=15.0, help="CPU %% spike threshold for anomaly alerts")
-    p_watch.add_argument("-d", "--duration", type=int, help="Optional duration in seconds before auto-stopping")
-    p_watch.add_argument("-l", "--log", type=Path, help="Custom output path for session CSV log")
+    p_watch.add_argument("-i", "--interval", type=float, default=2.0)
+    p_watch.add_argument("-t", "--top", type=int, default=5)
+    p_watch.add_argument("--threshold", type=float, default=15.0)
+    p_watch.add_argument("-d", "--duration", type=int)
+    p_watch.add_argument("-l", "--log", type=Path)
 
     p_dl = sub.add_parser("dl", help="Download video or audio by URL (via yt-dlp)")
     p_dl.add_argument("url")
@@ -152,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tx.add_argument("-o", "--output", type=Path)
     p_tx.add_argument("--copy", action="store_true")
 
-    p_ui = sub.add_parser("ui", help="Launch Web UI")
+    p_ui = sub.add_parser("ui", help="Launch KIT // STUDIO v3.0 Web UI")
     p_ui.add_argument("-p", "--port", type=int, default=8420)
     p_ui.add_argument("--no-open", action="store_true")
 
@@ -220,34 +285,78 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not cmd or cmd == "help":
         return print_full_help(parser, getattr(args, "topic", None))
     try:
-        if cmd == "update":
-            from kit_py.auto_bootstrap import run_self_update
-            run_self_update(skip_deps=args.no_deps, check_only=args.check)
-        elif cmd == "setup":
+        if cmd == "setup":
             from kit_py.auto_bootstrap import ensure_dependencies
             ensure_dependencies(force=True)
+        elif cmd == "update":
+            from kit_py.auto_bootstrap import run_self_update
+            run_self_update(skip_deps=args.no_deps, check_only=args.check)
+        elif cmd == "mixer":
+            from kit_py.audio_mixer import launch_mixer_window
+            return launch_mixer_window(
+                initial_left=args.left,
+                initial_right=args.right,
+                initial_mic=args.mic,
+                initial_mic_boost=args.mic_boost,
+                app_presets=args.app,
+            )
+        elif cmd == "guard":
+            from kit_py.defense_tools import list_quarantine, restore_quarantined_file, run_downloads_guard
+            if args.list_vault:
+                items = list_quarantine()
+                if not items:
+                    print("Quarantine vault is empty.")
+                for it in items:
+                    print(f"  {it['id']} | {it['quarantined_at']} | {it['original_path']} ({it['reason']})")
+            elif args.restore:
+                restore_quarantined_file(args.restore)
+            else:
+                run_downloads_guard(args.dir, interval=args.interval, auto_quarantine=args.quarantine, duration_secs=args.duration)
+        elif cmd == "net":
+            from kit_py.defense_tools import block_ip_firewall, inspect_network_connections, kill_process_by_pid
+            if args.kill:
+                kill_process_by_pid(args.kill)
+            elif args.block:
+                block_ip_firewall(args.block)
+            else:
+                inspect_network_connections(as_json=args.json, only_suspicious=args.suspicious)
+        elif cmd == "startup":
+            from kit_py.defense_tools import audit_startup_persistence
+            audit_startup_persistence(as_json=args.json)
+        elif cmd == "boost":
+            from kit_py.gamer_tools import run_game_boost
+            run_game_boost(restore=args.restore)
+        elif cmd == "compress":
+            from kit_py.gamer_tools import compress_video_for_discord
+            compress_video_for_discord(args.input, target_mb=args.size, output_path=args.output)
+        elif cmd == "rec":
+            from kit_py.gamer_tools import record_screen_clip
+            record_screen_clip(duration_secs=args.duration, fps=args.fps, as_gif=args.gif, output_path=args.output)
+        elif cmd == "ping":
+            from kit_py.gamer_tools import run_ping_monitor
+            run_ping_monitor(host=args.host, count=args.count, interval=args.interval, port=args.port)
+        elif cmd == "share":
+            from kit_py.dev_tools import run_lan_share
+            run_lan_share(target_path=args.path, port=args.port)
+        elif cmd == "ports":
+            from kit_py.dev_tools import kill_port, list_listening_ports
+            if args.kill:
+                kill_port(args.kill)
+            else:
+                list_listening_ports(as_json=args.json)
+        elif cmd == "launcher":
+            from kit_py.dev_tools import launch_quick_launcher
+            return launch_quick_launcher()
         elif cmd == "clean":
             from kit_py.scanner import clear_scan_cache
             removed = clear_scan_cache()
             print("✓ Cleared local threat scanner cache." if removed else "✓ Scan cache is already clean.")
         elif cmd == "scan":
             from kit_py.scanner import scan_target
-            scan_target(
-                args.path,
-                check_vt=args.vt,
-                vt_key=args.vt_key,
-                as_json=args.json,
-                use_cache=not args.no_cache,
-            )
+            scan_target(args.path, check_vt=args.vt, vt_key=args.vt_key, as_json=args.json, use_cache=not args.no_cache)
         elif cmd == "watch":
             from kit_py.game_watch import run_watchdog
-            run_watchdog(
-                interval=args.interval,
-                top_n=args.top,
-                cpu_threshold=args.threshold,
-                duration_secs=args.duration,
-                log_csv=args.log,
-            )
+            run_watchdog(interval=args.interval, top_n=args.top, cpu_threshold=args.threshold, duration_secs=args.duration, log_csv=args.log)
         elif cmd == "dl":
             from kit_py.media_dl import download_url
             download_url(args.url, args.output_dir, args.quality, args.audio_only, args.audio_format, args.clip, args.subs, args.info_only)
@@ -316,4 +425,3 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
